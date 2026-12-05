@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AP3 · 光照与纹理场景：庭院光影</title>
+<style>
+  :root { color-scheme: light; }
+  body { max-width: 1080px; margin: 0 auto; padding: 32px 28px 64px;
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: #1f2937; background: #fff; line-height: 1.8; font-size: 15.5px; }
+  h1 { font-size: 28px; color: #111827; margin: 0 0 18px; padding-bottom: 12px; border-bottom: 2px solid #e5e7eb; }
+  h2 { font-size: 22px; color: #b45309; margin: 38px 0 12px; padding-bottom: 6px; border-bottom: 1px solid #f1f5f9; }
+  h3 { font-size: 18px; color: #0369a1; margin: 26px 0 8px; }
+  p { margin: 10px 0; } a { color: #0369a1; }
+  img { display: block; max-width: 100%; height: auto; margin: 16px auto;
+    border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 2px 10px rgba(15,23,42,.08); }
+  code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 88%;
+    font-family: Consolas, "Cascadia Code", monospace; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px;
+    overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: transparent; color: inherit; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14px; }
+  th, td { border: 1px solid #e5e7eb; padding: 7px 10px; vertical-align: top; }
+  th { background: #f8fafc; text-align: left; }
+  blockquote { margin: 14px 0; padding: 6px 16px; border-left: 4px solid #f59e0b;
+    background: #fffbeb; color: #57534e; }
+  hr { border: 0; border-top: 1px solid #e5e7eb; margin: 30px 0; }
+  @media print { body { max-width: none; padding: 0; font-size: 11pt; }
+    img { page-break-inside: avoid; box-shadow: none; }
+    h2 { page-break-after: avoid; } table { page-break-inside: avoid; } }
+</style></head><body>
+<h1>AP3 · 光照与纹理场景：庭院光影</h1>
+<blockquote>
+<p>截图查看：用 Markdown 预览打开本文件，或双击同目录的 <code>README.html</code> 在浏览器中查看全部截图。</p>
+</blockquote>
+<p>计算机图形学课程作业 AP3 完整实现。原生 <strong>WebGL 2.0</strong>（GLSL ES 3.00）+ JavaScript，
+使用教材《Interactive Computer Graphics》（Angel &amp; Shreiner，8E）配套的 <code>Common/</code> 库
+（<code>MV.js</code> / <code>flatten.js</code> / <code>initShaders.js</code>），<strong>未使用 Three.js</strong>，无构建步骤，
+任意静态服务器即可运行。</p>
+<p>场景是一个午后庭院：石板地面、两面石墙 + 一段矮墙、金球、木箱、陶瓶、铜环、
+玻璃球、壁灯与石凳。光照由<strong>方向光（太阳）+ 点光源（壁灯）</strong>组成，地面接收阴影。</p>
+<p>技术重点：<strong>手写 Phong 三分量着色器</strong>（环境 / 漫反射 / 镜面独立开关）、
+<strong>位图纹理 + 切线空间法线贴图</strong>、<strong>立方体环境贴图反射（天空盒与反射探针分开）</strong>、
+<strong>两遍阴影贴图（方向光 2D 阴影 + 点光源立方体阴影）</strong>、
+<strong>颜色编码拾取 + 描边高亮 + 面板联动</strong>；扩展实现 Blinn–Phong / Toon 分屏对比。</p>
+<p><img alt="全景" src="screenshots/s1-overview.png" /></p>
+<p><em>默认机位（<code>?view=overview</code>）：左侧参数面板 + 场景。右侧青边是默认选中的金球。</em></p>
+<p>无面板版本（演示 / 录屏用）：</p>
+<p><img alt="无面板全景" src="screenshots/s2-overview-clean.png" /></p>
+<hr />
+<h2>一、场景与光源</h2>
+<h3>1.1 场景布局（俯视）</h3>
+<pre><code>                        后墙 (z = -8.9, 高 5.2)
+        ┌───────────────┬──────────────────────────┐
+        │               │        [石凳 / 墙影]       │
+  左墙  │  [金球+球座]  │                          │
+ (x=-8.9│               │        [木箱]            │
+  高3.2)│        [陶瓶] │                          │
+        │  [铜环+环座]  │  [玻璃球]     [石凳]     │
+        │   [壁灯]      │                          │
+        └───────────────┴──────────────────────────┘
+                        右矮墙 (x = 8.9, 高 1.3)
+</code></pre>
+<p>物体清单（17 个，参数集中在 <code>js/config.js</code> 的 <code>objects</code> 数组）：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>物体</th>
+<th>几何</th>
+<th>材质</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>地面</td>
+<td>18×18 平面</td>
+<td><code>floor</code> + 石板纹理</td>
+<td>接收阴影；不参与拾取（点击地面 = 取消选中）</td>
+</tr>
+<tr>
+<td>2</td>
+<td>后墙</td>
+<td>立方体 18×5.2×0.45</td>
+<td><code>wall</code> + 石墙纹理</td>
+<td>接收/投射阴影</td>
+</tr>
+<tr>
+<td>3</td>
+<td>左墙</td>
+<td>立方体 0.45×3.2×18</td>
+<td><code>wall</code></td>
+<td>低墙，给画面留出天空</td>
+</tr>
+<tr>
+<td>4</td>
+<td>金球</td>
+<td>单位球 ×1.05</td>
+<td><code>gold</code>（metal=1, refl=0.66）</td>
+<td><strong>高反射物体</strong>，环境贴图主要展示对象</td>
+</tr>
+<tr>
+<td>5</td>
+<td>球座</td>
+<td>立方体 1.9×0.55×1.9</td>
+<td><code>stone</code></td>
+<td></td>
+</tr>
+<tr>
+<td>6</td>
+<td>木箱</td>
+<td>单位盒 ×1.5，绕 Y 转 22°</td>
+<td><code>crate</code> + 木箱纹理 + 法线贴图</td>
+<td><strong>E1 法线贴图</strong>对象</td>
+</tr>
+<tr>
+<td>7</td>
+<td>陶瓶</td>
+<td>旋转曲面（<code>Geom.vase</code>）</td>
+<td><code>vase</code>（高光 190）</td>
+<td>高光/Toon 演示</td>
+</tr>
+<tr>
+<td>8</td>
+<td>瓶座</td>
+<td>立方体 1.05×0.26×1.05</td>
+<td><code>stone</code></td>
+<td></td>
+</tr>
+<tr>
+<td>9</td>
+<td>铜环</td>
+<td>圆环 R=0.82, r=0.24</td>
+<td><code>brass</code>（metal=0.85）</td>
+<td>反射 + 高光</td>
+</tr>
+<tr>
+<td>10</td>
+<td>环座</td>
+<td>立方体 1.7×0.42×1.7</td>
+<td><code>stone</code></td>
+<td></td>
+</tr>
+<tr>
+<td>11</td>
+<td>玻璃球</td>
+<td>单位球 ×0.72</td>
+<td><code>glass</code>（opacity=0.5）</td>
+<td><strong>E2 透明物体</strong>，走 <code>blend</code></td>
+</tr>
+<tr>
+<td>12</td>
+<td>灯杆</td>
+<td>圆柱 r=0.06, h=3.0</td>
+<td><code>metal</code></td>
+<td></td>
+</tr>
+<tr>
+<td>13</td>
+<td>灯座</td>
+<td>圆柱 r=0.28, h=0.12</td>
+<td><code>metal</code></td>
+<td></td>
+</tr>
+<tr>
+<td>14</td>
+<td>灯臂</td>
+<td>圆柱 r=0.045, h=0.9，绕 Z −90°</td>
+<td><code>metal</code></td>
+<td></td>
+</tr>
+<tr>
+<td>15</td>
+<td>灯泡</td>
+<td>单位球 ×0.17</td>
+<td><code>bulb</code>（emissive）</td>
+<td>点光源位置的可视化</td>
+</tr>
+<tr>
+<td>16</td>
+<td>右矮墙</td>
+<td>立方体 0.45×1.3×18</td>
+<td><code>wall</code></td>
+<td>围合感</td>
+</tr>
+<tr>
+<td>17</td>
+<td>石凳</td>
+<td>立方体 1.9×0.46×0.7</td>
+<td><code>stone</code></td>
+<td>填充右侧空间、增加投影</td>
+</tr>
+</tbody>
+</table>
+<h3>1.2 两种光源</h3>
+<table>
+<thead>
+<tr>
+<th>光源</th>
+<th>参数</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>方向光（太阳）</td>
+<td><code>sunAz=-58°</code>, <code>sunEl=45°</code>，暖白色，强度 1.15</td>
+<td>平行光，无位置；为阴影相机沿该方向把"光源"放在 center + dir·30 处</td>
+</tr>
+<tr>
+<td>点光源（壁灯）</td>
+<td>位置 <code>(-5.70, 2.78, 1.40)</code>，暖橙色，强度 3.0</td>
+<td>距离衰减 <code>1/(1 + 0.14d + 0.07d²)</code>；灯泡为自发光小球</td>
+</tr>
+<tr>
+<td>环境光</td>
+<td>颜色 <code>(0.46, 0.55, 0.68)</code>，强度 0.42（面板 <code>k_a</code> 可调）</td>
+<td>模拟天空/地面反弹，不受阴影影响</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>二、手写 Phong 着色器与三个分量</h2>
+<h3>2.1 公式</h3>
+<pre><code>C = 环境光 + Σ（漫反射 + 镜面）· 阴影因子
+
+C = k_a · I_a · k_d
+  + Σ_i [ I_i · k_d · max(0, N·L_i) + I_i · k_s · spec_i ] · S_i
+
+i ∈ {太阳（方向光）, 壁灯（点光）}
+</code></pre>
+<ul>
+<li>环境光：与法线/光源无关，只有颜色，因此<strong>不会被阴影遮挡</strong>；</li>
+<li>漫反射：Lambert 项 <code>max(0, N·L)</code>；</li>
+<li>镜面：Phong 用反射向量 <code>R = reflect(-L, N)</code> 与视线 <code>V</code> 的点积，取 <code>n</code> 次幂；
+  Blinn–Phong 改用半程向量 <code>H = normalize(L+V)</code>；</li>
+<li><code>S_i</code> 为对应光源的阴影因子（0 = 全阴影，1 = 全亮）。</li>
+</ul>
+<h3>2.2 uniform 暴露</h3>
+<table>
+<thead>
+<tr>
+<th>uniform</th>
+<th>含义</th>
+<th>面板控件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uAmbientStrength</code></td>
+<td>环境光强度 <code>k_a</code></td>
+<td>「环境光强度」滑条 0–1</td>
+</tr>
+<tr>
+<td><code>uDiffuseColor</code></td>
+<td>漫反射颜色 <code>k_d</code></td>
+<td>材质面板颜色选择器（随拾取切换物体）</td>
+</tr>
+<tr>
+<td><code>uBaseMap</code> / <code>uUseTex</code></td>
+<td>纹理采样与开关</td>
+<td>有纹理的物体自动启用</td>
+</tr>
+<tr>
+<td><code>uSpecular</code></td>
+<td>镜面强度 <code>k_s</code></td>
+<td>「镜面强度」滑条 0–1</td>
+</tr>
+<tr>
+<td><code>uShininess</code></td>
+<td>高光指数 <code>n</code></td>
+<td>「高光指数」滑条 1–256</td>
+</tr>
+<tr>
+<td><code>uCompAmbient</code> / <code>uCompDiffuse</code> / <code>uCompSpecular</code></td>
+<td>三分量开关（0/1）</td>
+<td>三个 checkbox，或键盘 <code>1/2/3</code></td>
+</tr>
+<tr>
+<td><code>uReflectivity</code> / <code>uMetal</code></td>
+<td>环境反射率 / 金属色调</td>
+<td>「环境反射率」滑条</td>
+</tr>
+<tr>
+<td><code>uNormalStrength</code></td>
+<td>法线贴图强度</td>
+<td>「法线强度」滑条</td>
+</tr>
+<tr>
+<td><code>uOpacity</code></td>
+<td>不透明度</td>
+<td>「不透明度」滑条（实时改变透明分类）</td>
+</tr>
+<tr>
+<td><code>uShadingMode</code></td>
+<td>0 Phong / 1 Blinn / 2 Toon</td>
+<td>着色模型单选</td>
+</tr>
+<tr>
+<td><code>uToonSteps</code></td>
+<td>Toon 色阶数（默认 4）</td>
+<td>固定</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>环境贴图反射属于"镜面反射"的延伸，因此<strong>随「镜面」开关一起关闭</strong>——
+只开环境/漫反射时金球不会出现反射，这样四张对比图才是干净的 Phong 分量对比。</p>
+</blockquote>
+<h3>2.3 四种组合截图</h3>
+<p>四张图使用<strong>同一机位、同一时刻、同一场景</strong>，只切换 <code>uComp*</code>：</p>
+<table>
+<thead>
+<tr>
+<th>只开环境光 <code>comp=100</code></th>
+<th>只开漫反射 <code>comp=010</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><img alt="只开环境" src="screenshots/s3-comp-ambient.png" /></td>
+<td><img alt="只开漫反射" src="screenshots/s4-comp-diffuse.png" /></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>只开镜面 <code>comp=001</code></th>
+<th>全开 <code>comp=111</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><img alt="只开镜面" src="screenshots/s5-comp-specular.png" /></td>
+<td><img alt="全开" src="screenshots/s6-comp-all.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>观察要点：</p>
+<ul>
+<li><strong>只开环境</strong>：物体只剩"颜色"，没有明暗方向，也没有阴影；金球几乎全黑
+  （金属的漫反射被刻意压低，见 5.2）。</li>
+<li><strong>只开漫反射</strong>：明暗关系完整、有阴影，但没有高光，材质显得"哑光"。</li>
+<li><strong>只开镜面</strong>：大部分表面为黑，只有光源反射与金球/铜环/玻璃的环境反射可见，
+  方便理解"镜面项只出现在反射方向附近"。</li>
+<li><strong>全开</strong>：三者叠加，得到最终画面。</li>
+</ul>
+<p>键盘 <code>1 / 2 / 3</code> 切换三个分量，<code>0</code> 恢复全开。</p>
+<hr />
+<h2>三、纹理与 UV</h2>
+<h3>3.1 三张位图纹理</h3>
+<table>
+<thead>
+<tr>
+<th>纹理</th>
+<th>使用对象</th>
+<th>文件</th>
+<th>生成方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>石板地面</td>
+<td>地面</td>
+<td><code>textures/floor_stone.png</code> 1024²</td>
+<td>4×4 石板、灰缝、倒角、可平铺噪声</td>
+</tr>
+<tr>
+<td>石墙</td>
+<td>后墙 / 左墙 / 右矮墙 / 石座</td>
+<td><code>textures/wall_stone.png</code> 1024²</td>
+<td>4 行错缝砌块、灰缝、风化</td>
+</tr>
+<tr>
+<td>木箱</td>
+<td>木箱</td>
+<td><code>textures/crate_wood.png</code> 512²</td>
+<td>木板 + 加固框 + 斜撑 + 铁角板 + 铆钉</td>
+</tr>
+<tr>
+<td>法线贴图</td>
+<td>木箱（E1）</td>
+<td><code>textures/crate_normal.png</code> 512²</td>
+<td>由高度场 <code>numpy.gradient</code> 求梯度生成</td>
+</tr>
+</tbody>
+</table>
+<p>所有纹理均由 <code>tools/gen_textures.py</code> 程序化生成（无外部图片素材，无版权问题）。</p>
+<p>木箱的位图纹理 + 法线贴图效果：</p>
+<p><img alt="木箱纹理" src="screenshots/s9-texture-crate.png" /></p>
+<h3>3.2 上传与采样流程</h3>
+<pre><code>Image ──▶ gl.texImage2D(…, img) ──▶ WebGLTexture（mipmap + 各向异性）
+                                        │
+geometry.js 每个顶点给出 (u,v) ──▶ aTexCoord ──▶ 顶点着色器 vUV
+                                        │
+                         片元着色器 texture(uBaseMap, vUV) ──▶ base.rgb
+                                        │
+                         base.rgb * uDiffuseColor = k_d ──▶ Phong 光照
+</code></pre>
+<p><strong>UV 展开示意</strong>（木箱六个面共用一张 512×512 木箱图，每个面顶点给出 (0,0)(1,0)(1,1)(0,1)）：</p>
+<p><img alt="木箱 UV 展开" src="screenshots/uv-unwrap.png" /></p>
+<blockquote>
+<p><strong>上下颠倒问题</strong>：位图文件第 0 行在最上面，而纹理坐标原点在左下角。
+本项目的 2D 纹理统一在 <code>js/textures.js</code> 中设置
+<code>gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)</code>，使 <code>v=1</code> 对应图像顶部；
+用完立刻复位（这是全局状态）。球体/立方体的 <code>v</code> 方向都按"向上"约定生成。</p>
+<p>立方体环境贴图则<strong>不翻转</strong>（<code>FLIP_Y=false</code>），因为六个面按 OpenGL 立方体贴图
+的面约定逐像素生成，翻转反而会使天空上下颠倒。</p>
+</blockquote>
+<p>平板地面是 <code>uvScale=[7,7]</code> 的重复平铺，木箱是 <code>[1,1]</code>；平铺倍数是每个物体的
+uniform <code>uUVScale</code>，片元里 <code>vUV = aTexCoord * uUVScale</code>。</p>
+<p>打开面板「UV 调试」后，片元直接输出 <code>vec4(fract(vUV), 0, 1)</code>（u→红，v→绿），
+可以清楚看到地面/墙面重复了多少次、木箱每个面的 UV 方向：</p>
+<p><img alt="UV 调试" src="screenshots/s18-uv-debug.png" /></p>
+<h3>3.3 法线贴图（E1）</h3>
+<ol>
+<li>生成木箱纹理时同时维护一张<strong>高度图</strong>（木板微凸、手刨木纹、加固框、铁角板）；</li>
+<li>对高度场求梯度：<code>n = normalize(-dh/du, -dh/dv, 1)</code>，编码成 RGB = <code>n*0.5+0.5</code>；</li>
+<li><code>geometry.js</code> 为每个顶点生成沿 +u 的切线 <code>aTangent</code>；</li>
+<li>片元中重建切线空间：</li>
+</ol>
+<pre><code class="language-glsl">vec3 T = normalize(vTangentW - N * dot(N, vTangentW));
+vec3 B = cross(N, T);                 // 本项目立方体 TBN 为右手系
+vec3 nTex = texture(uNormalMap, vUV).xyz * 2.0 - 1.0;
+nTex.xy *= uNormalStrength;
+N = normalize(T * nTex.x + B * nTex.y + N * nTex.z);
+</code></pre>
+<p>对比（同一机位，面板「法线强度」0 vs 1.0）：</p>
+<table>
+<thead>
+<tr>
+<th>关闭法线贴图</th>
+<th>开启（强度 1.0）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><img alt="法线关" src="screenshots/s10-normal-off.png" /></td>
+<td><img alt="法线开" src="screenshots/s11-normal-on.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>可以看到木箱顶面木板出现凹凸起伏、正面板缝和斜撑边缘的高低变化；
+没有法线贴图时这些面是平的。</p>
+<hr />
+<h2>四、着色模型扩展：Blinn–Phong 与 Toon</h2>
+<ul>
+<li><strong>Phong</strong>：<code>spec = pow(max(dot(reflect(-L,N), V), 0), n)</code>；</li>
+<li><strong>Blinn–Phong</strong>：<code>H = normalize(L + V)</code>，<code>spec = pow(max(dot(N,H),0), n)</code>；
+  高光更宽、更柔和，掠射角下更稳定；</li>
+<li><strong>Toon</strong>：把方向光的 <code>N·L</code> 量化成 4 级色阶，镜面项用阈值二值化；</li>
+</ul>
+<p>面板单选或键盘 <code>P</code> 循环切换。按 <code>空格</code> 开启<strong>左右分屏对比</strong>：
+用 <code>gl.scissor</code> 把画布分成左右两半，左半固定 Phong，右半为当前选择的
+Blinn–Phong 或 Toon，两侧共用同一套阴影 / 环境贴图，只切换 <code>uShadingMode</code>。</p>
+<p><img alt="Phong / Toon 分屏" src="screenshots/s16-split-toon.png" /></p>
+<p><em>左 Phong（平滑渐变），右 Toon（色阶化轮廓）。</em></p>
+<p><img alt="Toon 陶瓶" src="screenshots/s17-toon.png" /></p>
+<p>点光源在 Toon 模式下保持平滑（不做色阶量化），否则大面积地面会出现
+以灯为中心的同心色带；方向光的色阶化才是 Toon 的主要观感来源。</p>
+<hr />
+<h2>五、环境贴图</h2>
+<h3>5.1 两张立方体贴图：天空盒与反射探针分开</h3>
+<table>
+<thead>
+<tr>
+<th>贴图</th>
+<th>文件</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>天空盒 <code>env_*</code></td>
+<td><code>textures/env_{px,nx,py,ny,pz,nz}.png</code></td>
+<td>画面背景（sky program），干净的天空 + 太阳 + 远处地面</td>
+</tr>
+<tr>
+<td>反射探针 <code>probe_*</code></td>
+<td><code>textures/probe_*</code></td>
+<td>材质反射（main program 的 <code>uEnvMap</code>），在天空基础上加了一圈暖色石墙和地面</td>
+</tr>
+</tbody>
+</table>
+<p>为什么分开：如果反射只用纯天空，金球会反射出一片暗蓝色，看起来像肥皂泡；
+如果把带墙的探针直接当天空盒，抬头会看到一圈不合逻辑的"远处墙"。分成两张后，
+天空盒负责背景，探针负责金属/玻璃的反射，两者各司其职。</p>
+<p>两张贴图都由<strong>方向函数逐像素生成</strong>（<code>tools/gen_textures.py</code>），因此六个面之间
+天然无缝：对每个像素先构造单位方向 <code>d</code>，再按 <code>d</code> 求天空渐变、太阳盘、云、
+地面、探针的墙带，而不是拼接六张独立的照片。</p>
+<h3>5.2 反射计算</h3>
+<pre><code class="language-glsl">vec3 V = normalize(uCameraPos - vPosW);
+vec3 R = reflect(-V, N);
+vec3 env = texture(uEnvMap, R).rgb;
+float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+vec3 envTint = mix(vec3(1.0), uDiffuseColor, uMetal * 0.65);
+color = mix(color, env * envTint * 1.05,
+            clamp(uReflectivity * (0.55 + 0.45 * fres), 0.0, 0.92) * uCompSpecular);
+</code></pre>
+<ul>
+<li><strong>金属</strong>（<code>uMetal=1</code>）：漫反射 <code>k_d</code> 被压到 40%，环境反射乘以自身颜色（金/铜色调）；</li>
+<li><strong>非金属</strong>：反射率低，主要是漫反射 + 高光；</li>
+<li><strong>菲涅尔</strong>：视线越掠射，反射越强；</li>
+<li>环境反射乘 <code>uCompSpecular</code>，与"镜面"开关联动。</li>
+</ul>
+<p>金球的"开启 / 关闭环境反射"对比（<code>uReflectivity=0.66</code> vs <code>0</code>）：</p>
+<table>
+<thead>
+<tr>
+<th>环境反射开</th>
+<th>环境反射关</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><img alt="环境反射开" src="screenshots/s7-envmap-on.png" /></td>
+<td><img alt="环境反射关" src="screenshots/s8-envmap-off.png" /></td>
+</tr>
+</tbody>
+</table>
+<h3>5.3 玻璃球（E2）</h3>
+<p>玻璃球在片元里走单独分支：<code>refract(-V, N, 0.74)</code> 采样探针得到折射色，
+再与反射色按菲涅尔混合，并用 <code>alpha = uOpacity + fres*0.45</code> 做透明混合；
+关闭镜面分量时只保留很淡的透射色。渲染时放在不透明物体之后，
+<code>blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)</code>、<code>depthMask(false)</code>。</p>
+<p><img alt="玻璃球" src="screenshots/s20-glass.png" /></p>
+<hr />
+<h2>六、阴影贴图</h2>
+<h3>6.1 两遍渲染</h3>
+<pre><code>第一遍（光源视角）                         第二遍（相机视角）
+┌──────────────────────────┐             ┌─────────────────────────────┐
+│ 绑定阴影 FBO             │             │ 正常绘制场景（main program）│
+│ viewport = 阴影贴图分辨率│             │ 片元中把世界坐标投影到光源  │
+│ 清空颜色 + 深度          │             │ 空间，得到 (s,t,depth)      │
+│ 对每个投影体：           │             │ 用 depth 与阴影贴图比较     │
+│   gl_Position =          │  深度纹理   │ 3×3 PCF → 阴影因子 0..1     │
+│   uLightVP * uModel * P  │ ─────────▶ │ 乘到方向光的漫反射/镜面上   │
+│ 深度写入深度纹理         │             │ 环境光不乘阴影（保持暗部）  │
+└──────────────────────────┘             └─────────────────────────────┘
+</code></pre>
+<h3>6.2 方向光阴影（必做）</h3>
+<ul>
+<li>创建 <code>DEPTH_COMPONENT24</code> 深度纹理 + 一张 <code>RGBA8</code> 颜色附件（颜色附件只用于
+  右下角调试小窗显示 <code>gl_FragCoord.z</code>，不参与阴影比较）；</li>
+<li>深度纹理设置 <code>TEXTURE_COMPARE_MODE = COMPARE_REF_TO_TEXTURE</code>、
+  <code>COMPARE_FUNC = LEQUAL</code>，片元用 <code>sampler2DShadow</code> 采样，硬件完成比较；</li>
+<li>正交阴影相机：<code>ortho(-e, e, -e, e, 0.5, 60)</code>，<code>e</code> 即面板「阴影相机范围」；
+  光源放在 <code>center + sunDir * 30</code>；</li>
+<li>PCF：3×3 次采样，<code>uShadowRadius</code> 控制采样间距；</li>
+<li>偏移：<code>bias</code>（深度偏移）+ <code>normalOffset</code>（沿法线抬起采样点），两者共同抑制自阴影；</li>
+<li>面板可调：<strong>分辨率 512/1024/2048、阴影相机范围、bias、PCF 间距、法线偏移</strong>，
+  并可勾选「显示方向光阴影贴图」在右下角看到深度图。</li>
+</ul>
+<p>干净阴影（2048²、bias 0.0022、PCF 1.5、法线偏移 0.035）：</p>
+<p><img alt="干净阴影" src="screenshots/s12-shadow-clean.png" /></p>
+<p><strong>自阴影条纹（acne）</strong>：把 bias 和法线偏移都调到 0、分辨率 1024、PCF 0.5，
+物体表面会出现明显的条纹（陶瓶、瓶座、木箱尤其明显）：</p>
+<p><img alt="阴影 acne" src="screenshots/s13-shadow-acne.png" /></p>
+<p><strong>阴影脱离（peter-panning）</strong>：把 bias 调大到 0.05，深度比较的偏移量超过了
+物体与接收面之间的距离，接触阴影消失、投影与物体分离：</p>
+<p><img alt="阴影脱离" src="screenshots/s14-shadow-bias.png" /></p>
+<blockquote>
+<p>参数取值：bias 0 → 自阴影条纹；bias 0.0022 左右 → 干净；bias 0.05 → 阴影脱离。
+分辨率越低、PCF 越小，阴影边缘锯齿越明显；范围越小，越容易看到阴影被裁切。</p>
+</blockquote>
+<h3>6.3 点光源立方体阴影（E2）</h3>
+<p>点光源没有单一的投影方向，因此用<strong>立方体深度贴图</strong>：从灯的位置向 6 个方向各渲染
+一遍 90° 透视深度，得到 6 个面的深度。片元中：</p>
+<ol>
+<li><code>d = worldPos - lightPos</code>，<code>dist = |d|</code>，<code>dir = d/dist</code>；</li>
+<li>立方体贴图按最大分量选面，设 <code>m = max(|dir.x|, |dir.y|, |dir.z|)</code>，
+   面内视图深度 <code>vd = dist * m</code>；</li>
+<li>用与渲染时相同的透视公式把 <code>vd</code> 转为窗口深度：</li>
+</ol>
+<pre><code class="language-glsl">float ndc = (2.0*far*near - (far+near)*vd) / ((far-near)*vd);
+float ref = ndc * 0.5 + 0.5 - uPointBias;
+float lit = texture(uPointShadowMap, vec4(dir, ref));   // samplerCubeShadow
+</code></pre>
+<p>只开点光源（关闭太阳、环境光降到 0.04）时，可以看到所有物体背离灯的一侧被阴影覆盖，
+陶瓶、金球、木箱的影子从灯的位置向外辐射：</p>
+<p><img alt="点光源阴影" src="screenshots/s19-point-shadow.png" /></p>
+<blockquote>
+<p>实现细节：在 ANGLE（D3D11）上，用 <code>gl.framebufferTextureLayer</code> 把立方体贴图的
+某一面挂到深度附件会得到 <code>FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT</code>；
+改用 <code>gl.framebufferTexture2D(..., gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, tex, 0)</code>
+挂面后 FBO 才完整。代码里对这一点有注释。</p>
+</blockquote>
+<hr />
+<h2>七、拾取与高亮</h2>
+<p>采用<strong>颜色编码拾取</strong>（教材 3.9 的 picking 思路），不需要在 CPU 上做射线求交：</p>
+<ol>
+<li>创建一个离屏 FBO：<code>RGBA8</code> 颜色纹理 + 深度 renderbuffer；</li>
+<li>点击时把每个可拾取物体用纯色再画一遍（<code>js/picking.js</code>）：
+   <code>id</code> 编码进 RGB（id 从 1 开始，0 表示背景）；</li>
+<li><code>gl.readPixels</code> 读回点击像素的 1×1 颜色，反解出 id；</li>
+<li>选中物体：</li>
+<li>不透明闭合网格：沿法线外扩的<strong>背面外壳</strong>描边（<code>gl.cullFace(FRONT)</code>），
+     外壳只在轮廓外可见；</li>
+<li>透明物体：外壳会透过玻璃显示，因此在片元里改用青色叠加高亮；</li>
+<li>面板立即切换到该物体的材质参数（颜色 / k_s / n / 反射率 / 法线强度 / 不透明度）。</li>
+</ol>
+<pre><code class="language-js">var buf = new Uint8Array(4);
+gl.readPixels(px, height - 1 - py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+var id = buf[0] + (buf[1] &lt;&lt; 8) + (buf[2] &lt;&lt; 16);
+</code></pre>
+<p>操作：<strong>点击物体</strong>拾取并高亮，点击地面 / 空白取消选中（<code>Esc</code> 也可取消），
+拖拽仍用于旋转视角（按下到抬起位移小于 4 像素才判定为点击）。</p>
+<p><img alt="拾取木箱" src="screenshots/s15-picking.png" /></p>
+<p><em>点击木箱后：青边描边、面板标题变为「材质：木箱」、状态栏显示「选中 木箱」，参数全部切换。</em></p>
+<hr />
+<h2>八、交互说明</h2>
+<table>
+<thead>
+<tr>
+<th>操作</th>
+<th>效果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>点击物体</strong></td>
+<td>拾取并高亮，材质面板切换；点击地面/空白取消</td>
+</tr>
+<tr>
+<td><strong>左键拖拽</strong></td>
+<td>环绕观察目标旋转视角（az / el）</td>
+</tr>
+<tr>
+<td><strong>滚轮</strong></td>
+<td>指数推拉，距离 4.5–34</td>
+</tr>
+<tr>
+<td><strong>1 / 2 / 3</strong></td>
+<td>切换环境 / 漫反射 / 镜面分量</td>
+</tr>
+<tr>
+<td><strong>0</strong></td>
+<td>三个分量全开</td>
+</tr>
+<tr>
+<td><strong>P</strong></td>
+<td>着色模型循环：Phong → Blinn–Phong → Toon</td>
+</tr>
+<tr>
+<td><strong>空格</strong></td>
+<td>左右分屏对比（Phong vs Blinn/Toon）</td>
+</tr>
+<tr>
+<td><strong>S</strong></td>
+<td>方向光阴影开关</td>
+</tr>
+<tr>
+<td><strong>M</strong></td>
+<td>显示 / 隐藏方向光阴影贴图小窗</td>
+</tr>
+<tr>
+<td><strong>R</strong></td>
+<td>重置视角与全部参数</td>
+</tr>
+<tr>
+<td><strong>Esc</strong></td>
+<td>取消选中</td>
+</tr>
+<tr>
+<td>面板「场景与视角」</td>
+<td>8 个预设机位：全景 / 静物 / 金球 / 木箱 / 陶瓶 / 玻璃球 / 灯光 / 俯视</td>
+</tr>
+<tr>
+<td>面板「光源」</td>
+<td>太阳方位角、高度角、强度、颜色；点光强度、颜色</td>
+</tr>
+<tr>
+<td>面板「材质」</td>
+<td>选中物体的漫反射颜色、镜面强度、高光指数、环境反射率、法线强度、不透明度</td>
+</tr>
+<tr>
+<td>面板「阴影」</td>
+<td>方向光/点光开关、分辨率、范围、bias、PCF、法线偏移、阴影贴图小窗</td>
+</tr>
+</tbody>
+</table>
+<h3>URL 参数（截图 / 演示复现）</h3>
+<table>
+<thead>
+<tr>
+<th>参数</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>shot=1</code></td>
+<td>开启 <code>preserveDrawingBuffer</code>（截图用）</td>
+</tr>
+<tr>
+<td><code>ui=0</code> / <code>hud=0</code></td>
+<td>隐藏参数面板 / 状态栏</td>
+</tr>
+<tr>
+<td><code>view=overview\|still\|gold\|crate\|vase\|glass\|lamp\|shadow</code></td>
+<td>预设机位</td>
+</tr>
+<tr>
+<td><code>cam=az,el,dist</code>、<code>target=x,y,z</code></td>
+<td>自定义机位</td>
+</tr>
+<tr>
+<td><code>comp=111</code></td>
+<td>三分量开关（环境/漫反射/镜面）</td>
+</tr>
+<tr>
+<td><code>amb=0.42</code></td>
+<td>环境光强度</td>
+</tr>
+<tr>
+<td><code>shade=phong\|blinn\|toon\|split</code></td>
+<td>着色模型；<code>split</code> = Phong vs Blinn 分屏</td>
+</tr>
+<tr>
+<td><code>split=1</code></td>
+<td>与 <code>shade=toon</code> 组合得到 Phong vs Toon 分屏</td>
+</tr>
+<tr>
+<td><code>sel=4</code> / <code>sel=none</code></td>
+<td>初始选中物体 id / 不选中</td>
+</tr>
+<tr>
+<td><code>mat=4</code></td>
+<td>指定被覆盖材质的物体 id（配合 <code>refl</code> / <code>normal</code>）</td>
+</tr>
+<tr>
+<td><code>refl=0</code>、<code>normal=1.0</code></td>
+<td>覆盖该物体的反射率 / 法线强度</td>
+</tr>
+<tr>
+<td><code>sun=-58,45,1.15</code></td>
+<td>太阳方位、高度、强度</td>
+</tr>
+<tr>
+<td><code>point=3</code></td>
+<td>点光强度</td>
+</tr>
+<tr>
+<td><code>shadow=0</code>、<code>pshadow=0</code></td>
+<td>关闭方向光 / 点光阴影</td>
+</tr>
+<tr>
+<td><code>map=512\|1024\|2048</code></td>
+<td>阴影贴图分辨率</td>
+</tr>
+<tr>
+<td><code>extent=12.5</code>、<code>bias=0.0022</code>、<code>pcf=1.5</code>、<code>noffset=0.035</code></td>
+<td>阴影相机范围 / 深度偏移 / PCF / 法线偏移</td>
+</tr>
+<tr>
+<td><code>inset=1</code></td>
+<td>显示阴影贴图小窗</td>
+</tr>
+<tr>
+<td><code>uv=1</code></td>
+<td>UV 调试视图</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>九、代码结构</h2>
+<pre><code>ap3-lighting-scene/
+├── index.html              # 页面骨架 + 参数面板 + 7 组 GLSL ES 3.00 着色器
+├── css/style.css
+├── js/
+│   ├── config.js           # 光源 / 材质 / 物体清单 / 阴影参数（集中配置）
+│   ├── geometry.js         # 平面、单位立方体、球、圆环、旋转曲面（花瓶/灯杆）
+│   ├── textures.js         # 2D 纹理（FLIP_Y）与立方体纹理加载
+│   ├── scene.js            # 物体 → 模型矩阵 / 法线矩阵 / 材质副本
+│   ├── camera.js           # 球坐标环绕相机 + 预设机位
+│   ├── shadow.js           # 方向光 FBO、点光立方体 FBO、光源矩阵
+│   ├── picking.js          # 颜色编码拾取 FBO + readPixels
+│   ├── interaction.js      # 指针拖拽 / 滚轮 / 键盘 / 点击判定
+│   ├── ui.js               # 面板 ↔ state / 材质双向同步
+│   └── main.js             # GL 初始化、渲染通道、draw call、循环、URL 参数
+├── Common/                 # 教材 8E 配套库（MV.js / flatten.js / initShaders.js / utility.js）
+├── textures/               # 程序化生成的地面/墙面/木箱/法线/天空盒/反射探针
+├── screenshots/            # README 截图 + UV 展开示意
+└── tools/gen_textures.py   # 全部位图素材的生成脚本（已生成，正常使用无需运行）
+</code></pre>
+<p>着色器分组（均在 <code>index.html</code> 内以 <code>&lt;script type="x-shader/..."&gt;</code> 内嵌）：</p>
+<table>
+<thead>
+<tr>
+<th>程序</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vmain/fmain</code></td>
+<td>Phong / Blinn / Toon 主着色：纹理、法线、两颗灯、两种阴影、环境反射、玻璃、UV 调试</td>
+</tr>
+<tr>
+<td><code>vdepth/fdepth</code></td>
+<td>阴影第一遍：只输出位置；颜色附件写 <code>gl_FragCoord.z</code> 供调试小窗显示</td>
+</tr>
+<tr>
+<td><code>vpick/fpick</code></td>
+<td>拾取：纯色 id</td>
+</tr>
+<tr>
+<td><code>vsky/fsky</code></td>
+<td>天空盒：采样天空 cube map</td>
+</tr>
+<tr>
+<td><code>vquad/fquad</code></td>
+<td>屏幕四边形：阴影贴图小窗</td>
+</tr>
+<tr>
+<td><code>voutline/foutline</code></td>
+<td>选中描边：沿法线外扩 + 只画背面</td>
+</tr>
+<tr>
+<td><code>vglow/fglow</code></td>
+<td>灯泡光晕：面向相机的公告板 + 加法混合</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>十、实现要点与踩坑记录</h2>
+<ol>
+<li>
+<p><strong>行主序 vs 列主序</strong>
+   <code>MV.js</code> 用 <code>m[row][col]</code> 行主序存矩阵，<code>uniformMatrix4fv(transpose=false)</code> 按列主序
+   解析。直接把 <code>flatten(m)</code> 传上去等于转置，平移会跑到第 4 行、旋转反向。
+   <code>main.js</code> 的 <code>uploadMat4()</code> / <code>uploadMat3()</code> 按 <code>scratch[col*4+row] = m[row][col]</code>
+   展开，不额外分配内存。</p>
+</li>
+<li>
+<p><strong>立方体深度附件的挂法</strong>
+   在 ANGLE/D3D11 上，<code>framebufferTextureLayer(..., DEPTH_ATTACHMENT, cubeTex, 0, face)</code>
+   会报 <code>MISSING_ATTACHMENT</code>；必须用 <code>framebufferTexture2D(..., DEPTH_ATTACHMENT,
+   TEXTURE_CUBE_MAP_POSITIVE_X + face, cubeTex, 0)</code>。这也是本项目在实现点光源阴影时
+   实际踩到的坑。</p>
+</li>
+<li>
+<p><strong>切换 program 后要切回来</strong>
+   灯泡光晕使用单独的 <code>progGlow</code>，绘制时会切走当前 program。半透明 pass 开头显式
+   <code>gl.useProgram(progMain)</code>，否则玻璃球会被当成 glow 四边形绘制（表现为玻璃消失）。</p>
+</li>
+<li>
+<p><strong>透明物体的描边会"穿透"</strong>
+   玻璃球不写深度，若用背面外壳描边，外壳会透过玻璃显示成一整颗青色实心球。
+   因此透明物体不做外壳描边，改为片元内的青色边缘高亮；不透明物体仍用外壳。</p>
+</li>
+<li>
+<p><strong>纹理的 Y 方向</strong>
+   2D 纹理统一 <code>UNPACK_FLIP_Y_WEBGL=true</code>，UV 约定"v 向上"；立方体贴图不翻转，
+   按面方向函数生成。两种约定混用才会出现"天空倒过来"或"木箱贴图上下颠倒"。</p>
+</li>
+<li>
+<p><strong>法线贴图的切线空间</strong>
+   立方体每个面的 <code>T×B=N</code>（右手系），片元里用 <code>B = cross(N,T)</code>；
+   <code>aTangent</code> 由几何生成器与 UV 同向给出。法线贴图由高度场梯度生成，
+   木纹/板缝/铁角板的高度差异都是程序化的。</p>
+</li>
+<li>
+<p><strong>Toon 与点光源</strong>
+   只对方向光做色阶量化；若把点光源也量化，大面积地面会出现一圈圈同心色带，
+   反而盖过了物体的 Toon 观感。</p>
+</li>
+<li>
+<p><strong>不透明度与渲染分类</strong>
+   <code>opacity</code> 可在面板实时调整，因此每帧按当前 opacity 重新分拣
+   <code>scene.opaque / scene.transparent</code>，否则把不透明物体调成半透明后不会进入混合 pass。</p>
+</li>
+<li>
+<p><strong>阴影偏移的两道保险</strong>
+   <code>bias</code> 解决"同一表面与自身深度比较"的自阴影；<code>normalOffset</code> 沿法线把采样点抬起，
+   在低分辨率和大范围下更稳定。两者都调到 0 会出现条纹；bias 过大会使阴影脱离。</p>
+</li>
+<li>
+<p><strong>拾取的点击判定</strong>
+    按下到抬起的总位移 &lt; 4 CSS 像素才算点击，避免拖拽旋转视角结束时误选中物体。</p>
+</li>
+</ol>
+<hr />
+<h2>十一、素材与引用</h2>
+<table>
+<thead>
+<tr>
+<th>资产</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Common/MV.js</code>、<code>flatten.js</code>、<code>initShaders.js</code>、<code>utility.js</code></td>
+<td>教材 8E 官方配套代码（<a href="https://www.interactivecomputergraphics.com/8E/Code/Common/">https://www.interactivecomputergraphics.com/8E/Code/Common/</a>）</td>
+</tr>
+<tr>
+<td>全部 <code>.png</code> 纹理（地面/墙面/木箱/法线/天空盒/反射探针）</td>
+<td>本项目 <code>tools/gen_textures.py</code> 程序化生成，无外部图片素材</td>
+</tr>
+<tr>
+<td><code>screenshots/*.png</code></td>
+<td>用无头 Edge（ANGLE D3D11）真实渲染本项目页面后截取</td>
+</tr>
+<tr>
+<td>参考</td>
+<td>教材 Ch6（光照）、Ch7.6（环境贴图）、Ch8.8（阴影贴图）、3.9（拾取）</td>
+</tr>
+</tbody>
+</table>
+<p>说明：<code>Common/MV.js</code> 在 AP2 中修正过 <code>rotate(angle, axis)</code> 的 4 个非对角元素符号
+（等价于绕任意轴旋转 −angle），本项目的 <code>Common/</code> 沿用了该修正，未做其他改动。</p>
+<hr />
+<h2>十二、已测试项</h2>
+<p>在本地 <code>python -m http.server 8099</code> + Edge（WebGL 2.0 / ANGLE D3D11）下逐项测试：</p>
+<ul>
+<li>默认加载：17 个物体、2 种光源、纹理与 2 张 cubemap 全部加载成功，控制台 0 错误；</li>
+<li>三分量开关 × 4 组合截图；环境光强度滑条实时改变亮度；</li>
+<li>太阳方位/高度/强度/颜色、点光强度/颜色实时生效；</li>
+<li>材质面板：颜色 / 镜面强度 / 高光指数 / 反射率 / 法线强度 / 不透明度 全部实时生效；
+  不透明度从 1 改到 0.5 后物体进入透明 pass（已验证）；</li>
+<li>拾取：点击木箱得到 id 6，青边高亮，面板标题/参数切换为木箱；点击地面取消；</li>
+<li>键盘 1/2/3/0/P/空格/S/M/R 全部生效；拖拽改变 az/el；滚轮改变 dist；</li>
+<li>阴影：方向光 + 点光两套；分辨率 512/1024/2048 切换后 FBO 重建成功；
+  bias 0 → 自阴影条纹，bias 0.05 → 阴影脱离；阴影贴图小窗与标签正确显示；</li>
+<li>点光源阴影：只开点光时物体投影方向正确；</li>
+<li>法线贴图开/关对比；UV 调试视图；</li>
+<li>Blinn–Phong / Toon 切换与左右分屏；Phong/Toon 分屏标签正确；</li>
+<li>玻璃球透明混合、点光/方向光阴影、选中时的青色高亮；</li>
+<li>1600×1000 / 1440×900 / 1200×800 / 1000×720 多种窗口尺寸，投影与缩略图自适应。</li>
+</ul>
+<blockquote>
+<p>说明：本项目是静态场景（无自转/公转动画），渲染循环持续运行以响应交互；
+状态栏的 fps 在无头环境下不受 vsync 限制，真实浏览器约为 60 fps。</p>
+</blockquote>
+</body></html>

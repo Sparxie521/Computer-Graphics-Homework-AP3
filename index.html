@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AP3 · 光照与纹理场景：明暗之间（WebGL 2.0）</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="panel">
+    <h1>AP3 · 光照与纹理场景</h1>
+    <div class="sub">手写 Phong / 纹理 / 环境贴图 / 阴影贴图 / 拾取 · WebGL 2.0 · 教材 Common 库</div>
+
+    <!-- ================= 场景与视角 ================= -->
+    <div class="sec">
+      <div class="sec-title">场景与视角</div>
+      <select id="ctl-preset">
+        <option value="overview">全景（默认）</option>
+        <option value="still">静物特写（金球 / 木箱 / 陶瓶）</option>
+        <option value="gold">金球特写（环境反射）</option>
+        <option value="crate">木箱特写（纹理 + 法线）</option>
+        <option value="vase">陶瓶特写（高光）</option>
+        <option value="glass">玻璃球特写（透明）</option>
+        <option value="lamp">灯光特写（点光源）</option>
+        <option value="shadow">俯视（看阴影长度）</option>
+      </select>
+      <div class="row" style="margin-top:8px">
+        <label>选中物体</label><span class="val" id="val-sel" style="width:auto">金球</span>
+      </div>
+      <div class="hint">左键拖拽旋转 · 滚轮推拉 · <b>点击物体</b>拾取并切换下方的材质参数。点空白处取消选中。</div>
+    </div>
+
+    <!-- ================= 光照分量 ================= -->
+    <div class="sec">
+      <div class="sec-title">Phong 三个分量（键盘 1 / 2 / 3）</div>
+      <div class="row">
+        <label><input type="checkbox" id="ctl-amb" checked> 环境光 Ambient</label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="ctl-diff" checked> 漫反射 Diffuse</label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="ctl-spec" checked> 镜面 Specular</label>
+      </div>
+      <div class="row" style="margin-top:6px"><label>环境光强度 k<sub>a</sub></label><span class="val" id="val-ambient">0.42</span></div>
+      <input type="range" id="ctl-ambient" min="0" max="1" step="0.01" value="0.42">
+      <div class="hint">关闭其余分量可单独观察环境 / 漫反射 / 镜面。<b>0</b> 键恢复三分量全开。</div>
+    </div>
+
+    <!-- ================= 光源 ================= -->
+    <div class="sec">
+      <div class="sec-title">光源：方向光（太阳）+ 点光（灯）</div>
+      <div class="row"><label>太阳方位角</label><span class="val" id="val-sun-az">35°</span></div>
+      <input type="range" id="ctl-sun-az" min="-180" max="180" step="1" value="35">
+      <div class="row"><label>太阳高度角</label><span class="val" id="val-sun-el">42°</span></div>
+      <input type="range" id="ctl-sun-el" min="8" max="85" step="1" value="42">
+      <div class="row"><label>太阳强度</label><span class="val" id="val-sun-int">1.15</span></div>
+      <input type="range" id="ctl-sun-int" min="0" max="3" step="0.01" value="1.15">
+      <div class="row" style="margin-top:6px"><label>太阳颜色</label><input type="color" id="ctl-sun-color" value="#fff2db"></div>
+      <div class="row"><label>点光强度</label><span class="val" id="val-point-int">3.0</span></div>
+      <input type="range" id="ctl-point-int" min="0" max="30" step="0.1" value="3.0">
+      <div class="row"><label>点光颜色</label><input type="color" id="ctl-point-color" value="#ffb366"></div>
+      <div class="hint">方向光只有方向：平行光；点光有位置衰减 <b>1 / (1 + k<sub>1</sub>d + k<sub>2</sub>d²)</b>。</div>
+    </div>
+
+    <!-- ================= 材质（选中物体） ================= -->
+    <div class="sec">
+      <div class="sec-title">材质：<span id="ctl-mat-name" style="color:var(--accent)">金球</span></div>
+      <div class="row"><label>漫反射颜色 k<sub>d</sub></label><input type="color" id="ctl-mat-color" value="#ffc24c"></div>
+      <div class="row"><label>镜面强度 k<sub>s</sub></label><span class="val" id="val-mat-spec">1.00</span></div>
+      <input type="range" id="ctl-mat-spec" min="0" max="1" step="0.01" value="1">
+      <div class="row"><label>高光指数 n</label><span class="val" id="val-mat-shine">140</span></div>
+      <input type="range" id="ctl-mat-shine" min="1" max="256" step="1" value="140">
+      <div class="row"><label>环境反射率</label><span class="val" id="val-mat-refl">0.88</span></div>
+      <input type="range" id="ctl-mat-refl" min="0" max="1" step="0.01" value="0.88">
+      <div class="row"><label>法线强度</label><span class="val" id="val-mat-normal">0.85</span></div>
+      <input type="range" id="ctl-mat-normal" min="0" max="2" step="0.01" value="0.85">
+      <div class="row"><label>不透明度</label><span class="val" id="val-mat-opacity">1.00</span></div>
+      <input type="range" id="ctl-mat-opacity" min="0.05" max="1" step="0.01" value="1">
+      <div class="hint">面板随拾取切换，改的是该物体的 uniform（颜色 / k<sub>s</sub> / n / 反射 / 法线强度）。</div>
+    </div>
+
+    <!-- ================= 阴影 ================= -->
+    <div class="sec">
+      <div class="sec-title">阴影贴图（键盘 S 开关）</div>
+      <div class="row"><label><input type="checkbox" id="ctl-shadow" checked> 方向光阴影</label></div>
+      <div class="row"><label><input type="checkbox" id="ctl-pshadow" checked> 点光源阴影（立方体贴图）</label></div>
+      <div class="row"><label>阴影贴图分辨率</label></div>
+      <select id="ctl-map-size">
+        <option value="512">512 × 512</option>
+        <option value="1024">1024 × 1024</option>
+        <option value="2048" selected>2048 × 2048</option>
+      </select>
+      <div class="row" style="margin-top:8px"><label>阴影相机范围</label><span class="val" id="val-extent">12.5</span></div>
+      <input type="range" id="ctl-extent" min="6" max="20" step="0.1" value="12.5">
+      <div class="row"><label>深度偏移 bias</label><span class="val" id="val-bias">0.0022</span></div>
+      <input type="range" id="ctl-bias" min="0" max="0.05" step="0.0001" value="0.0022">
+      <div class="row"><label>PCF 采样间距</label><span class="val" id="val-pcf">1.0</span></div>
+      <input type="range" id="ctl-pcf" min="0" max="3" step="0.1" value="1.0">
+      <div class="row"><label>法线偏移</label><span class="val" id="val-noffset">0.035</span></div>
+      <input type="range" id="ctl-noffset" min="0" max="0.15" step="0.001" value="0.035">
+      <div class="row" style="margin-top:6px">
+        <label><input type="checkbox" id="ctl-inset"> 显示方向光阴影贴图</label>
+      </div>
+      <div class="hint">bias 太小 → 自阴影条纹（acne）；太大 → 阴影脱离物体（peter-panning）。
+        分辨率越低、PCF 越小，锯齿越明显。</div>
+    </div>
+
+    <!-- ================= 着色模型 ================= -->
+    <div class="sec">
+      <div class="sec-title">着色模型（键盘 P 循环）</div>
+      <div class="radios" id="ctl-shade">
+        <label><input type="radio" name="shade" value="phong" checked><span>Phong</span></label>
+        <label><input type="radio" name="shade" value="blinn"><span>Blinn</span></label>
+        <label><input type="radio" name="shade" value="toon"><span>Toon</span></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label><input type="checkbox" id="ctl-split"> 左右分屏对比（空格）</label>
+      </div>
+      <div class="hint">Phong：R = reflect(−L, N) 与视线点积；Blinn：半程向量 H = normalize(L+V)；
+        Toon：把 diffuse 量化成色阶。</div>
+    </div>
+
+    <!-- ================= 显示 ================= -->
+    <div class="sec">
+      <div class="sec-title">显示</div>
+      <div class="row"><label><input type="checkbox" id="ctl-uv"> UV 调试（片元显示纹理坐标）</label></div>
+    </div>
+
+    <div class="sec">
+      <button id="ctl-reset">重置视角与全部参数（R）</button>
+    </div>
+
+    <div class="sec">
+      <div class="sec-title">快捷键</div>
+      <div class="hint">
+        <b>点击物体</b> 拾取 / 取消拾取<br>
+        <b>1 / 2 / 3</b> 切换环境 / 漫反射 / 镜面　<b>0</b> 全开<br>
+        <b>P</b> 着色模型循环　<b>空格</b> 分屏对比<br>
+        <b>S</b> 阴影开关　<b>M</b> 显示阴影贴图<br>
+        <b>R</b> 重置　<b>拖拽</b> 旋转视角　<b>滚轮</b> 推拉
+      </div>
+    </div>
+  </aside>
+
+  <main id="viewport">
+    <canvas id="glcanvas" tabindex="0"></canvas>
+    <div id="split-labels" class="hidden"><span>Phong</span><span id="split-right">Blinn-Phong</span></div>
+    <div id="inset-label" class="hidden">方向光阴影贴图（深度）</div>
+    <div id="status">初始化…</div>
+    <div id="loading">正在加载纹理与环境贴图…</div>
+    <div id="err" class="hidden"></div>
+  </main>
+</div>
+
+<!-- ======================================================================
+     着色器 A：Phong 主着色器
+       - 方向光 + 点光（含衰减）
+       - 2D 纹理 + 切线空间法线贴图
+       - 立方体环境贴图反射（菲涅尔混合）
+       - 方向光阴影贴图（3×3 PCF，sampler2DShadow）
+       - 点光源立方体阴影贴图（samplerCubeShadow）
+       - Phong / Blinn-Phong / Toon 三种镜面项
+       - 三个分量独立开关、选中描边光、UV 调试
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="vmain">
+#version 300 es
+in vec3 aPosition;
+in vec3 aNormal;
+in vec2 aTexCoord;
+in vec3 aTangent;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform mat3 uNormalMat;      // inverse(transpose(model)) 的左上 3×3
+uniform vec2 uUVScale;
+
+out vec3 vPosW;
+out vec3 vNormalW;
+out vec3 vTangentW;
+out vec2 vUV;
+
+void main() {
+  vec4 pw = uModel * vec4(aPosition, 1.0);
+  vPosW    = pw.xyz;
+  vNormalW = normalize(uNormalMat * aNormal);
+  vTangentW = normalize(uNormalMat * aTangent);
+  vUV      = aTexCoord * uUVScale;
+  gl_Position = uProj * uView * pw;
+}
+</script>
+
+<script type="x-shader/x-fragment" id="fmain">
+#version 300 es
+precision highp float;
+
+in vec3 vPosW;
+in vec3 vNormalW;
+in vec3 vTangentW;
+in vec2 vUV;
+
+/* ---- 材质 ---- */
+uniform sampler2D uBaseMap;
+uniform float uUseTex;
+uniform sampler2D uNormalMap;
+uniform float uUseNormalMap;
+uniform float uNormalStrength;
+uniform vec3  uDiffuseColor;
+uniform float uSpecular;
+uniform float uShininess;
+uniform float uReflectivity;
+uniform float uMetal;
+uniform float uOpacity;
+uniform float uEmissive;
+uniform vec3  uEmissiveColor;
+
+/* ---- 光照分量 ---- */
+uniform vec3  uAmbientColor;
+uniform float uAmbientStrength;
+uniform float uCompAmbient;
+uniform float uCompDiffuse;
+uniform float uCompSpecular;
+
+/* ---- 光源 ---- */
+uniform vec3  uSunDir;            // 由场景指向太阳的单位向量
+uniform vec3  uSunColor;
+uniform float uSunIntensity;
+uniform vec3  uPointPos;
+uniform vec3  uPointColor;
+uniform float uPointIntensity;
+uniform float uPointK1;
+uniform float uPointK2;
+
+/* ---- 阴影 ---- */
+uniform highp sampler2DShadow uShadowMap;
+uniform mat4  uLightVP;
+uniform float uShadowOn;
+uniform float uShadowTexel;
+uniform float uShadowBias;
+uniform float uShadowRadius;
+uniform float uShadowNormalOffset;
+
+uniform highp samplerCubeShadow uPointShadowMap;
+uniform float uPointShadowOn;
+uniform float uPointNear;
+uniform float uPointFar;
+uniform float uPointBias;
+
+/* ---- 相机 / 环境 / 交互 ---- */
+uniform vec3  uCameraPos;
+uniform samplerCube uEnvMap;
+uniform int   uShadingMode;       // 0 Phong, 1 Blinn-Phong, 2 Toon
+uniform float uToonSteps;
+uniform float uSelected;
+uniform vec3  uSelectionColor;
+uniform float uDebugUV;
+
+out vec4 fragColor;
+
+/* ---------------- 方向光阴影：3×3 PCF ---------------- */
+float sunShadow(vec3 P, vec3 N) {
+  if (uShadowOn < 0.5) return 1.0;
+  vec4 lp = uLightVP * vec4(P + N * uShadowNormalOffset, 1.0);
+  if (lp.w <= 0.0) return 1.0;
+  vec3 sc = lp.xyz / lp.w * 0.5 + 0.5;
+  if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
+
+  float sum = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 off = vec2(float(x), float(y)) * uShadowTexel * uShadowRadius;
+      sum += texture(uShadowMap, vec3(sc.xy + off, sc.z - uShadowBias));
+    }
+  }
+  return sum / 9.0;
+}
+
+/* ---------------- 点光源立方体阴影 ----------------
+ * 立方体阴影贴图存的是 6 个 90° 透视相机的窗口深度。
+ * 对方向 dir（单位向量）上的片元，其"主轴向"分量为 m = max(|dx|,|dy|,|dz|)，
+ * 视图空间深度 = 距离 × m；再用与渲染时相同的透视公式算出窗口深度作比较值。
+ */
+float pointShadow(vec3 P, vec3 N) {
+  if (uPointShadowOn < 0.5) return 1.0;
+  vec3 d = P + N * uShadowNormalOffset - uPointPos;
+  float dist = length(d);
+  vec3 dir = d / max(dist, 1e-4);
+  float m = max(max(abs(dir.x), abs(dir.y)), abs(dir.z));
+  float vd = dist * m;
+  if (vd <= uPointNear) return 1.0;
+  float ndc = (2.0 * uPointFar * uPointNear - (uPointFar + uPointNear) * vd)
+            / ((uPointFar - uPointNear) * vd);
+  float ref = ndc * 0.5 + 0.5 - uPointBias;
+  if (ref > 1.0) return 1.0;
+  return texture(uPointShadowMap, vec4(dir, ref));
+}
+
+/* ---------------- 镜面项 ---------------- */
+float specTerm(vec3 N, vec3 L, vec3 V) {
+  if (uShadingMode == 1) {                     // Blinn-Phong：半程向量
+    vec3 H = normalize(L + V);
+    return pow(max(dot(N, H), 0.0), uShininess);
+  }
+  vec3 R = reflect(-L, N);                     // Phong：反射向量
+  return pow(max(dot(R, V), 0.0), uShininess);
+}
+
+void main() {
+  vec3 base = uUseTex > 0.5 ? texture(uBaseMap, vUV).rgb : vec3(1.0);
+  // 金属几乎没有漫反射：把 kd 压暗，让环境反射主导外观
+  vec3 kd = uDiffuseColor * base * (1.0 - 0.60 * uMetal);
+
+  if (uDebugUV > 0.5) {                        // UV 调试：u→红, v→绿
+    fragColor = vec4(fract(vUV), 0.0, 1.0);
+    return;
+  }
+
+  if (uEmissive > 0.5) {                       // 灯泡：自发光
+    fragColor = vec4(uEmissiveColor * uEmissive, 1.0);
+    return;
+  }
+
+  /* ---- 法线：切线空间法线贴图 ---- */
+  vec3 N = normalize(vNormalW);
+  if (uUseNormalMap > 0.5) {
+    vec3 T = normalize(vTangentW - N * dot(N, vTangentW));
+    vec3 B = cross(N, T);                      // 本项目立方体的 TBN 为右手系：T×B = N
+    vec3 nTex = texture(uNormalMap, vUV).xyz * 2.0 - 1.0;
+    nTex.xy *= uNormalStrength;
+    N = normalize(T * nTex.x + B * nTex.y + N * nTex.z);
+  }
+
+  vec3 V = normalize(uCameraPos - vPosW);
+
+  /* ---- 环境光：只有颜色，没有方向 ---- */
+  vec3 color = uCompAmbient * uAmbientStrength * uAmbientColor * kd;
+
+  /* ---- 方向光 ---- */
+  vec3 L = normalize(uSunDir);
+  float ndl = max(dot(N, L), 0.0);
+  if (uShadingMode == 2) ndl = floor(ndl * uToonSteps + 0.5) / uToonSteps;
+  float shSun = sunShadow(vPosW, N);
+  vec3 sunLight = uSunColor * uSunIntensity;
+  color += uCompDiffuse * sunLight * ndl * shSun * kd;
+
+  vec3 specTint = mix(vec3(1.0), uDiffuseColor, uMetal);   // 金属的镜面项带自身颜色
+  float sp = specTerm(N, L, V);
+  if (uShadingMode == 2) sp = step(0.45, sp) * 0.85;
+  color += uCompSpecular * sunLight * uSpecular * specTint * sp * shSun * step(0.001, ndl);
+
+  /* ---- 点光源（带距离衰减与立方体阴影） ---- */
+  vec3 dp = uPointPos - vPosW;
+  float dist = length(dp);
+  vec3 Lp = dp / max(dist, 1e-4);
+  float att = 1.0 / (1.0 + uPointK1 * dist + uPointK2 * dist * dist);
+  float ndlP = max(dot(N, Lp), 0.0);   // 点光不做色阶量化，避免地面出现大块同心色带
+  float shPoint = pointShadow(vPosW, N);
+  vec3 pointLight = uPointColor * uPointIntensity * att;
+  color += uCompDiffuse * pointLight * ndlP * shPoint * kd;
+
+  float spP = specTerm(N, Lp, V);
+  color += uCompSpecular * pointLight * uSpecular * specTint * spP * shPoint * step(0.001, ndlP);
+
+  /* ---- 环境贴图反射（菲涅尔加权） ---- */
+  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+  vec3 Rdir = reflect(-V, N);
+  vec3 env = texture(uEnvMap, Rdir).rgb;
+  vec3 envTint = mix(vec3(1.0), uDiffuseColor, uMetal * 0.65);
+  color = mix(color, env * envTint * 1.05,
+                clamp(uReflectivity * (0.55 + 0.45 * fres), 0.0, 0.92) * uCompSpecular);
+
+  /* ---- 透明物体（玻璃球）：折射 + 菲涅尔反射混合 ---- */
+  float alpha = uOpacity;
+  if (uOpacity < 0.999) {
+    vec3 refr = refract(-V, N, 0.74);
+    vec3 envRefr = texture(uEnvMap, refr).rgb;
+    vec3 glassTint = mix(vec3(0.66, 0.80, 0.90), uDiffuseColor, 0.55);
+    // 玻璃的外观来自折射 / 反射（属于镜面分量）：关闭“镜面”后只剩很淡的透射色
+    vec3 glassEnv = mix(envRefr, env, 0.35 + 0.5 * fres) * glassTint
+                  + uSpecular * fres * 1.5;
+    color = glassEnv * uCompSpecular
+          + kd * (0.16 * uCompDiffuse + 0.10 * uCompAmbient);
+    alpha = clamp(uOpacity + fres * 0.45, 0.08, 0.96);
+    if (uSelected > 0.5) {                     // 透明物体用青色叠加高亮（描边会穿透）
+      color += uSelectionColor * (0.10 + 0.30 * fres);
+      alpha = clamp(alpha + 0.10, 0.08, 0.97);
+    }
+  }
+
+  /* ---- 选中高亮由描边外壳（描边 pass）完成，这里不再叠加边缘光 ---- */
+
+  fragColor = vec4(color, alpha);
+}
+</script>
+
+<!-- ======================================================================
+     着色器 B：阴影深度（第一遍）
+       uLightVP 是"光源视角 × 投影"，只输出位置；颜色附件用于可视化调试。
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="vdepth">
+#version 300 es
+in vec3 aPosition;
+uniform mat4 uModel;
+uniform mat4 uLightVP;
+void main() {
+  gl_Position = uLightVP * uModel * vec4(aPosition, 1.0);
+}
+</script>
+
+<script type="x-shader/x-fragment" id="fdepth">
+#version 300 es
+precision mediump float;
+out vec4 fragColor;
+void main() {
+  fragColor = vec4(vec3(gl_FragCoord.z), 1.0);   // 仅用于调试视图
+}
+</script>
+
+<!-- ======================================================================
+     着色器 C：颜色编码拾取（把物体 id 画成颜色，点击时 readPixels 读回）
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="vpick">
+#version 300 es
+in vec3 aPosition;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+void main() {
+  gl_Position = uProj * uView * uModel * vec4(aPosition, 1.0);
+}
+</script>
+
+<script type="x-shader/x-fragment" id="fpick">
+#version 300 es
+precision mediump float;
+uniform vec4 uPickColor;
+out vec4 fragColor;
+void main() {
+  fragColor = uPickColor;
+}
+</script>
+
+<!-- ======================================================================
+     着色器 D：天空盒（直接采样环境立方体贴图）
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="vsky">
+#version 300 es
+in vec3 aPosition;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uScale;
+out vec3 vDir;
+void main() {
+  vDir = aPosition;
+  // 只取视图矩阵的旋转部分：天空盒始终以相机为中心，不随相机平移产生视差
+  gl_Position = uProj * vec4(mat3(uView) * (aPosition * uScale), 1.0);
+}
+</script>
+
+<script type="x-shader/x-fragment" id="fsky">
+#version 300 es
+precision highp float;
+in vec3 vDir;
+uniform samplerCube uEnvMap;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uEnvMap, normalize(vDir)).rgb;
+  fragColor = vec4(c, 1.0);
+}
+</script>
+
+<!-- ======================================================================
+     着色器 E：全屏四边形（阴影贴图调试小窗）
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="vquad">
+#version 300 es
+in vec2 aPos;
+uniform vec4 uRect;        // x0, y0, x1, y1（NDC）
+out vec2 vUV;
+void main() {
+  vUV = aPos;
+  gl_Position = vec4(mix(uRect.x, uRect.z, aPos.x), mix(uRect.y, uRect.w, aPos.y), 0.0, 1.0);
+}
+</script>
+
+<script type="x-shader/x-fragment" id="fquad">
+#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uTex;
+out vec4 fragColor;
+void main() {
+  float d = texture(uTex, vUV).r;
+  fragColor = vec4(vec3(pow(d, 0.55)), 1.0);
+}
+</script>
+
+<!-- ======================================================================
+     着色器 F：选中物体的描边（沿法线外扩 + 只画背面 → 轮廓壳）
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="voutline">
+#version 300 es
+in vec3 aPosition;
+in vec3 aNormal;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform mat3 uNormalMat;
+uniform float uWidth;
+void main() {
+  vec4 pw = uModel * vec4(aPosition, 1.0);
+  vec3 nw = normalize(uNormalMat * aNormal);
+  pw.xyz += nw * uWidth;
+  gl_Position = uProj * uView * pw;
+}
+</script>
+
+<script type="x-shader/x-fragment" id="foutline">
+#version 300 es
+precision mediump float;
+uniform vec4 uColor;
+out vec4 fragColor;
+void main() {
+  fragColor = uColor;
+}
+</script>
+
+<!-- ======================================================================
+     着色器 G：灯泡光晕（面向摄像机的公告板 + 加法混合）
+     ====================================================================== -->
+<script type="x-shader/x-vertex" id="vglow">
+#version 300 es
+in vec2 aPos;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec3 uCenter;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform float uSize;
+out vec2 vUV;
+void main() {
+  vec3 p = uCenter + (aPos.x * uRight + aPos.y * uUp) * uSize;
+  vUV = aPos * 0.5 + 0.5;
+  gl_Position = uProj * uView * vec4(p, 1.0);
+}
+</script>
+
+<script type="x-shader/x-fragment" id="fglow">
+#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform vec3 uColor;
+uniform float uStrength;
+out vec4 fragColor;
+void main() {
+  float r = length(vUV * 2.0 - 1.0);
+  float a = pow(max(0.0, 1.0 - r), 2.2) * uStrength;
+  fragColor = vec4(uColor * a, a);
+}
+</script>
+
+<!-- ============ 教材配套工具库（Angel & Shreiner 8E Common） ============ -->
+<script src="Common/MV.js"></script>
+<script src="Common/flatten.js"></script>
+<script src="Common/initShaders.js"></script>
+
+<!-- ============ 业务代码：配置 / 几何 / 纹理 / 场景 / 相机 / 阴影 / 拾取 / 交互 / UI / 主程序 ============ -->
+<script src="js/config.js"></script>
+<script src="js/geometry.js"></script>
+<script src="js/textures.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/camera.js"></script>
+<script src="js/shadow.js"></script>
+<script src="js/picking.js"></script>
+<script src="js/interaction.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
